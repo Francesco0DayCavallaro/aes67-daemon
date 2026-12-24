@@ -47,7 +47,6 @@ aes67-daemon/
 ├── CONTRIBUTING.md
 ├── CHANGELOG.md
 └── docs/
-    ├── design-aes67-dante-like.md
     ├── build.md
     └── api.md
 ```
