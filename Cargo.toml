@@ -1,0 +1,65 @@
+[package]
+name = "aes67-daemon"
+version = "0.1.0"
+edition = "2021"
+description = "User-mode AES67/RTP daemon with PTPv2 sync for Windows"
+license = "MIT"
+
+[dependencies]
+# Async runtime
+tokio = { version = "1.38", features = ["full", "rt-multi-thread", "macros"] }
+
+# Networking
+socket2 = "0.5"
+bytes = "1.6"
+byteorder = "1.5"
+
+# Audio
+cpal = { version = "0.15", features = ["wasapi"] }
+rubato = "0.14"  # Sample rate conversion if needed
+
+# Lock-free ring buffer
+crossbeam = "0.8"
+parking_lot = "0.12"
+
+# PTPv2 / Time sync
+chrono = { version = "0.4", features = ["serde"] }
+time = "0.3"
+
+# Configuration
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.6"
+
+# Error handling
+anyhow = "1.0"
+thiserror = "1.0"
+
+# Windows-specific
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Devices_DeviceAndDriverInstallation",
+] }
+
+# ASIO SDK (we'll create a minimal wrapper)
+# Note: ASIO SDK needs to be downloaded separately from Steinberg
+
+[build-dependencies]
+cc = "1.0"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+
+[profile.dev]
+opt-level = 1
+debug = true
