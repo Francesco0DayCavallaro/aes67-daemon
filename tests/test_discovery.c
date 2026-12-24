@@ -1,5 +1,9 @@
 #include "discovery.h"
 
+/* mdns_encode_name/mdns_decode_name sono static in discovery.c: includiamo
+ * l'implementazione per testarli direttamente (come fa test_control_tcp.c). */
+#include "discovery.c"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -58,10 +62,10 @@ static void test_mdns_name_encode_decode(void) {
     uint8_t buf[256];
     size_t len = mdns_encode_name(buf, sizeof(buf), "_aes67._udp.local");
     ASSERT(len > 0, "encode produced output");
-    ASSERT(buf[0] == 9, "first label length 9 (_aes67)");
-    ASSERT(buf[10] == 4, "second label length 4 (_udp)");
-    ASSERT(buf[15] == 5, "third label length 5 (local)");
-    ASSERT(buf[16] == 0, "root label");
+    ASSERT(buf[0] == 6, "first label length 6 (_aes67)");
+    ASSERT(buf[7] == 4, "second label length 4 (_udp)");
+    ASSERT(buf[12] == 5, "third label length 5 (local)");
+    ASSERT(buf[18] == 0, "root label");
 
     char out[256] = {0};
     size_t end = mdns_decode_name(buf, 0, len, out, sizeof(out));

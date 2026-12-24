@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -21,6 +22,11 @@
 
 /* ---- Global state ---- */
 static volatile int g_running = 1;
+/* PTP time (ns) at which the last received RTP packet arrived, and its RTP
+ * timestamp. Used by the playback thread to schedule presentation against the
+ * packet's own time (negative latency offset applied by the clock). */
+static _Atomic int64_t g_rx_packet_ptp_ns = 0;
+static _Atomic uint32_t g_rx_packet_rtp_ts = 0;
 
 static config_t g_cfg;
 static audio_device_t *g_capture_dev = 0;
@@ -38,6 +44,17 @@ static uint32_t g_ssrc = 0;
 static uint16_t g_seq = 0;
 static uint32_t g_rtp_ts = 0;
 
+/* mDNS-SD peer callback: called by discovery_browse() when another daemon
+ * is discovered on the network. Logs the peer; the SDP would be parsed here
+ * to build a subscription route. */
+static void on_discovery_peer(const char *name, const char *domain,
+                              const char *sdp, void *user_data) {
+    (void)user_data;
+    if (!name) return;
+    log_printf(LOG_INFO, "mDNS-SD peer discovered: %s.%s.local (sdp=%s)",
+               name, domain, sdp ? sdp : "");
+}
+
 /* ---- Thread: RTP transmit (capture ring -> network) ---- */
 #if defined(_WIN32)
 static DWORD WINAPI rtp_tx_thread(LPVOID param) {
@@ -47,9 +64,15 @@ static void *rtp_tx_thread(void *param) {
     (void)param;
     int32_t samples[48 * 8]; /* max 8 channels * 48 samples */
     size_t frame_count = g_cfg.audio.samples_per_packet;
+    size_t samples_needed = frame_count * g_cfg.audio.channels;
+    if (samples_needed > sizeof(samples) / sizeof(samples[0])) {
+        log_printf(LOG_ERROR, "rtp_tx: %zu samples per packet exceeds buffer", samples_needed);
+        return 0;
+    }
 
     while (g_running) {
-        size_t read = rb_read(g_tx_ring, samples, frame_count * g_cfg.audio.channels);
+        /* Ring buffer counts frames, not samples. */
+        size_t read = rb_read(g_tx_ring, samples, frame_count);
         if (read == 0) {
 #if defined(_WIN32)
             Sleep(1);
@@ -60,9 +83,10 @@ static void *rtp_tx_thread(void *param) {
             continue;
         }
 
-        size_t sample_count = read; /* interleaved i32 count = frame_count * channels */
         uint8_t payload[MAX_RTP_PACKET_SIZE];
-        size_t payload_len = rtp_payload_from_samples(samples, sample_count,
+        /* rb_read returns FRAMES; each frame is `channels` interleaved samples.
+         * rtp_payload_from_samples expects a sample count, so multiply by channels. */
+        size_t payload_len = rtp_payload_from_samples(samples, read * g_cfg.audio.channels,
                                                        payload, sizeof(payload));
         if (payload_len == 0) continue;
 
@@ -103,11 +127,18 @@ static void *capture_bridge_thread(void *param) {
     (void)param;
     int32_t samples[48 * 8];
     size_t frame_count = g_cfg.audio.samples_per_packet;
-    size_t sample_count = frame_count * g_cfg.audio.channels;
+    size_t samples_needed = frame_count * g_cfg.audio.channels;
+    if (samples_needed > sizeof(samples) / sizeof(samples[0])) {
+        log_printf(LOG_ERROR, "capture_bridge: %zu samples per packet exceeds buffer", samples_needed);
+        return 0;
+    }
+    int read = 0;
 
     while (g_running) {
-        size_t read = audio_capture_read(g_capture_dev, samples, sample_count);
-        if (read == 0) {
+        /* audio_capture_read / rb_read count FRAMES, not samples. */
+        read = audio_capture_read(g_capture_dev, samples, frame_count);
+        if (read <= 0) {
+            /* No capture device available, or no captured frame ready yet. */
 #if defined(_WIN32)
             Sleep(1);
 #else
@@ -116,7 +147,7 @@ static void *capture_bridge_thread(void *param) {
 #endif
             continue;
         }
-        rb_write(g_tx_ring, samples, read);
+        rb_write(g_tx_ring, samples, (size_t)read);
     }
 #if defined(_WIN32)
     return 0;
@@ -143,12 +174,19 @@ static void *rtp_rx_thread(void *param) {
         rtp_packet_t pkt;
         if (rtp_packet_decode(buf, (size_t)rc, &pkt) != 0) continue;
 
+        /* Remember when this packet arrived (PTP timebase) so the playback
+         * thread can schedule presentation against the packet's own time. */
+        atomic_store_explicit(&g_rx_packet_ptp_ns, clock_now_ns(g_clock), memory_order_release);
+        atomic_store_explicit(&g_rx_packet_rtp_ts, pkt.header.timestamp, memory_order_release);
+
         int32_t samples[48 * 8];
         size_t sample_count = rtp_samples_from_payload(pkt.payload, pkt.payload_len,
                                                         samples,
                                                         sizeof(samples) / sizeof(samples[0]));
         if (sample_count > 0) {
-            rb_write(g_rx_ring, samples, sample_count);
+            /* rtp_samples_from_payload returns samples; ring buffer counts frames. */
+            size_t frames = sample_count / g_cfg.audio.channels;
+            if (frames > 0) rb_write(g_rx_ring, samples, frames);
         }
         rtp_packet_free(&pkt);
     }
@@ -168,7 +206,11 @@ static void *playback_thread(void *param) {
     (void)param;
     int32_t samples[48 * 8];
     size_t frame_count = g_cfg.audio.samples_per_packet;
-    size_t sample_count = frame_count * g_cfg.audio.channels;
+    size_t samples_needed = frame_count * g_cfg.audio.channels;
+    if (samples_needed > sizeof(samples) / sizeof(samples[0])) {
+        log_printf(LOG_ERROR, "playback: %zu samples per packet exceeds buffer", samples_needed);
+        return 0;
+    }
 
     while (g_running) {
         size_t available = rb_available_read(g_rx_ring);
@@ -182,11 +224,16 @@ static void *playback_thread(void *param) {
             continue;
         }
 
-        /* Peek the PTP timestamp we'd assign. For simplicity, use current PTP time
-         * as the packet's nominal time (the sender's timestamp would be in the RTP
-         * header in a full implementation). */
+        /* Schedule presentation against the packet's own PTP time (time of
+         * arrival at the receiver), so a negative offset_ms yields negative
+         * latency: the packet plays earlier than its nominal time. */
         int64_t now_ns = clock_now_ns(g_clock);
-        int64_t scheduled = clock_scheduled_time(g_clock, now_ns);
+        int64_t packet_ptp_ns =
+            atomic_load_explicit(&g_rx_packet_ptp_ns, memory_order_acquire);
+        if (packet_ptp_ns == 0) {
+            packet_ptp_ns = now_ns;
+        }
+        int64_t scheduled = clock_scheduled_time(g_clock, packet_ptp_ns);
 
         if (!clock_is_due(g_clock, scheduled)) {
             /* Wait until scheduled time */
@@ -202,9 +249,10 @@ static void *playback_thread(void *param) {
             continue;
         }
 
-        size_t read = rb_read(g_rx_ring, samples, sample_count);
+        /* Ring buffer counts frames, not samples. */
+        size_t read = rb_read(g_rx_ring, samples, frame_count);
         if (read > 0) {
-            audio_playback_pull(g_playback_dev, samples, read / g_cfg.audio.channels);
+            audio_playback_pull(g_playback_dev, samples, read);
         }
     }
 #if defined(_WIN32)
@@ -294,9 +342,9 @@ int main(int argc, char **argv) {
 
     /* ---- SSRC ---- */
 #if defined(_WIN32)
-    g_ssrc = GetTickCount64() | 0x80000000;
+    g_ssrc = (uint32_t)(GetTickCount64() | 0x80000000ULL);
 #else
-    g_ssrc = 0x80000000;
+    g_ssrc = 0x80000000u;
 #endif
 
     /* ---- PTP clock ---- */
@@ -342,6 +390,14 @@ int main(int argc, char **argv) {
     /* ---- Discovery ---- */
     g_discovery = discovery_init(g_cfg.control.device_name, g_cfg.control.domain_name,
                                   g_cfg.network.rtp_port, 8700);
+    if (g_discovery) {
+        discovery_announce(g_discovery);
+        /* discovery_browse() runs its own thread internally; start listening
+         * for peers after announcing ourselves. */
+        if (discovery_browse(g_discovery, on_discovery_peer, 0) != 0) {
+            log_printf(LOG_ERROR, "Failed to start mDNS-SD browse");
+        }
+    }
 
     /* ---- Start threads ---- */
 #if defined(_WIN32)
@@ -405,8 +461,8 @@ int main(int argc, char **argv) {
     control_tcp_stop();
     if (g_control) control_shutdown(g_control);
 
-    log_shutdown();
     log_printf(LOG_INFO, "Daemon stopped.");
+    log_shutdown();
 
     return 0;
 }

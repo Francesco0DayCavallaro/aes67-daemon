@@ -8,7 +8,7 @@
 static const char *ep;
 
 static const char *cJSON_ParseValue(cJSON *item, const char *value);
-static char *cJSON_PrintValue(const cJSON *item, int depth, int *fmt);
+static void cJSON_PrintValue(const cJSON *item, char **out, int *len, int *cap, int depth, int fmt);
 static char *cJSON_PrintString(const char *string);
 
 static char *cJSON_strdup(const char *s) {
@@ -123,16 +123,17 @@ static const char *cJSON_ParseObject(cJSON *item, const char *value) {
         if (!name_item) return 0;
         value = cJSON_ParseString(name_item, value);
         if (!value) { cJSON_Delete(name_item); cJSON_Delete(first); return 0; }
-        item->string = name_item->valuestring;
-        name_item->valuestring = 0;
-        cJSON_Delete(name_item);
         cJSON_SkipWhitespace(&value);
-        if (*value != ':') { cJSON_Delete(first); ep = value; return 0; }
+        if (*value != ':') { cJSON_Delete(name_item); cJSON_Delete(first); ep = value; return 0; }
         value++;
         cJSON_SkipWhitespace(&value);
         cJSON *new_item = cJSON_NewItem();
-        if (!new_item) { cJSON_Delete(first); return 0; }
-        new_item->string = cJSON_strdup(item->string);
+        if (!new_item) { cJSON_Delete(name_item); cJSON_Delete(first); return 0; }
+        /* Il nome della chiave appartiene all'elemento figlio (new_item),
+         * non al contenitore (item). */
+        new_item->string = name_item->valuestring;
+        name_item->valuestring = 0;
+        cJSON_Delete(name_item);
         value = cJSON_ParseValue(new_item, value);
         if (!value) { cJSON_Delete(first); return 0; }
         if (!first) { first = new_item; last = new_item; }

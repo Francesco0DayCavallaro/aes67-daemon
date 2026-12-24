@@ -14,6 +14,7 @@ typedef struct {
     size_t capacity_frames;
     _Atomic size_t write_index;
     _Atomic size_t read_index;
+    _Atomic size_t count;           /* frame attualmente occupati (risolve pieno-vs-vuoto) */
     size_t channels;
     _Atomic size_t overruns;
     _Atomic size_t underruns;

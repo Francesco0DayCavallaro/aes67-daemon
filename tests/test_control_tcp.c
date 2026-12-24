@@ -1,7 +1,8 @@
 #include "control.h"
 
-/* Include the implementation so we can test the static command handler. */
-#include "src/control_tcp.c"
+/* Include the implementation so we can test the static command handler.
+ * Resolves via -Isrc when compiling from the repo root. */
+#include "control_tcp.c"
 
 #include <stdio.h>
 #include <string.h>

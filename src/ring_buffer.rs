@@ -1,8 +1,6 @@
 use crate::error::{Aes67Error, Result};
-use parking_lot::Mutex;
 use std::sync::atomic::{AtomicUsize, AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 /// Lock-free single-producer single-consumer ring buffer for audio frames
 /// Optimized for 24-bit 48kHz stereo AES67 streams
@@ -63,7 +61,7 @@ impl AudioRingBuffer {
     pub fn available_write(&self) -> usize {
         let read = self.read_index.load(Ordering::Acquire);
         let write = self.write_index.load(Ordering::Acquire);
-        let used = write.wrapping_sub(read);
+        let used = write.saturating_sub(read);
         self.capacity_frames.saturating_sub(used)
     }
 
@@ -71,7 +69,7 @@ impl AudioRingBuffer {
     pub fn available_read(&self) -> usize {
         let read = self.read_index.load(Ordering::Acquire);
         let write = self.write_index.load(Ordering::Acquire);
-        write.wrapping_sub(read)
+        write.saturating_sub(read)
     }
 
     /// Check if buffer is ready for consumption (initial fill reached)
@@ -85,8 +83,12 @@ impl AudioRingBuffer {
     }
 
     /// Write frames to buffer (producer side)
-    /// Returns number of frames actually written
+    /// Returns number of frames actually written. The slice length must be a
+    /// multiple of the channel count; otherwise nothing is written.
     pub fn write_frames(&self, frames: &[i32]) -> usize {
+        if frames.len() % self.channels != 0 {
+            return 0;
+        }
         let frames_to_write = frames.len() / self.channels;
         let available = self.available_write();
 
@@ -128,8 +130,12 @@ impl AudioRingBuffer {
     }
 
     /// Read frames from buffer (consumer side)
-    /// Returns number of frames actually read
+    /// Returns number of frames actually read. The slice length must be a
+    /// multiple of the channel count; otherwise nothing is read.
     pub fn read_frames(&self, frames: &mut [i32]) -> usize {
+        if frames.len() % self.channels != 0 {
+            return 0;
+        }
         let frames_to_read = frames.len() / self.channels;
         let available = self.available_read();
 
@@ -138,10 +144,7 @@ impl AudioRingBuffer {
             // Read what we can, zero the rest
             let readable_frames = available;
             self.read_frames_internal(&mut frames[..readable_frames * self.channels]);
-            // Zero remaining
-            for i in (readable_frames * self.channels)..frames.len() {
-                frames[i] = 0;
-            }
+            frames[readable_frames * self.channels..].fill(0);
             readable_frames
         } else {
             self.read_frames_internal(frames);

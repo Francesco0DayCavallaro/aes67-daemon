@@ -1,5 +1,6 @@
 #include "rtp.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 rtp_header_t rtp_header_create(uint8_t payload_type, int marker,
@@ -57,9 +58,12 @@ int rtp_packet_decode(const uint8_t *in, size_t len, rtp_packet_t *pkt) {
     memset(pkt, 0, sizeof(*pkt));
     if (rtp_header_decode(in, len, &pkt->header) != 0) return -1;
     pkt->payload_len = len - RTP_HEADER_SIZE;
-    pkt->payload = (uint8_t *)malloc(pkt->payload_len);
-    if (!pkt->payload) return -1;
-    memcpy(pkt->payload, in + RTP_HEADER_SIZE, pkt->payload_len);
+    pkt->payload = 0;
+    if (pkt->payload_len > 0) {
+        pkt->payload = (uint8_t *)malloc(pkt->payload_len);
+        if (!pkt->payload) return -1;
+        memcpy(pkt->payload, in + RTP_HEADER_SIZE, pkt->payload_len);
+    }
     return 0;
 }
 
@@ -90,6 +94,7 @@ size_t rtp_payload_from_samples(const int32_t *samples, size_t frame_count,
 
 size_t rtp_samples_from_payload(const uint8_t *payload, size_t payload_len,
                                 int32_t *out, size_t out_samples) {
+    if (!payload || !out) return 0;
     size_t frame_count = payload_len / 3;
     if (frame_count > out_samples) frame_count = out_samples;
     for (size_t i = 0; i < frame_count; i++) {

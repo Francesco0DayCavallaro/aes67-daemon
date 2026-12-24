@@ -54,7 +54,7 @@ static void test_packet_roundtrip(void) {
 
 static void test_24bit_samples(void) {
     TEST("24-bit sample conversion");
-    int32_t samples[] = {0x7FFFFF, -0x800000, 0x123456, -0xABCDEF, 0, 12345};
+    int32_t samples[] = {0x7FFFFF, -0x800000, 0x123456, -0x123456, 0, 12345};
     size_t frame_count = sizeof(samples) / sizeof(samples[0]);
 
     uint8_t payload[256];

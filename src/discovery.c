@@ -4,6 +4,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -56,12 +57,14 @@ static size_t mdns_decode_name(const uint8_t *buf, size_t pos, size_t buf_len,
         if (len == 0) break;
         if ((len & 0xC0) == 0xC0) { /* pointer */
             if (pos + 1 > buf_len) return 0;
-            uint16_t ptr = ((len & 0x3F) << 8) | buf[pos++];
-            /* recursive decode from pointer - simplified: just follow once */
+            uint16_t ptr = ((uint16_t)(len & 0x3F) << 8) | buf[pos++];
+            /* recursive decode from pointer. The return value is a buffer
+             * offset; the number of chars written is sub - ptr. Do not add
+             * the buffer offset to out_pos. */
             size_t sub = mdns_decode_name(buf, ptr, buf_len,
                                           out + out_pos, out_len - out_pos);
-            if (sub == 0) return 0;
-            out_pos += sub;
+            if (sub == 0 || sub < ptr) return 0;
+            out_pos += (sub - ptr);
             break;
         }
         if (!first) {
@@ -117,8 +120,13 @@ void discovery_shutdown(discovery_t *d) {
     if (!d) return;
     d->running = 0;
 #if defined(_WIN32)
+    /* Close the socket first so the blocked recvfrom() wakes up and the
+     * thread can exit, then join it before freeing the state. */
     if (d->sock != INVALID_SOCKET) closesocket(d->sock);
-    if (d->thread) CloseHandle(d->thread);
+    if (d->thread) {
+        WaitForSingleObject(d->thread, 5000);
+        CloseHandle(d->thread);
+    }
 #endif
     free(d);
 }
@@ -213,7 +221,7 @@ static int discovery_build_response(discovery_t *d, const char *sdp,
     mdns_put_u16(buf, &pos, 12);          /* TYPE PTR */
     mdns_put_u16(buf, &pos, 1);           /* CLASS IN */
     mdns_put_u32(buf, &pos, 3600);        /* TTL */
-    uint16_t rdlength_pos = pos;
+    size_t rdlength_pos = pos;
     pos += 2;                             /* RDLENGTH placeholder */
 
     /* RDATA: domain name instance.domain.local */
@@ -223,8 +231,8 @@ static int discovery_build_response(discovery_t *d, const char *sdp,
     if (target_len == 0) return -1;
     pos += target_len;
 
-    uint16_t rdlength = (uint16_t)target_len;
-    memcpy(buf + rdlength_pos, &rdlength, 2);
+    /* RDLENGTH in network byte order. */
+    mdns_put_u16(buf, &rdlength_pos, (uint16_t)target_len);
 
     *out_len = pos;
     return 0;
@@ -234,13 +242,10 @@ static DWORD WINAPI discovery_thread_proc(LPVOID param) {
     discovery_t *d = (discovery_t *)param;
 
 #if defined(_WIN32)
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 1;
-
+    /* Winsock is initialized by net_init(); discovery only uses the socket. */
     d->sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (d->sock == INVALID_SOCKET) {
         log_printf(LOG_ERROR, "mDNS socket failed: %d", WSAGetLastError());
-        WSACleanup();
         return 1;
     }
 
@@ -256,7 +261,6 @@ static DWORD WINAPI discovery_thread_proc(LPVOID param) {
         log_printf(LOG_ERROR, "mDNS bind failed: %d", WSAGetLastError());
         closesocket(d->sock);
         d->sock = INVALID_SOCKET;
-        WSACleanup();
         return 1;
     }
 
@@ -288,9 +292,13 @@ static DWORD WINAPI discovery_thread_proc(LPVOID param) {
 
         /* Parse DNS header */
         if (rc < 12) continue;
-        uint16_t flags = ntohs(*(uint16_t *)(buf + 2));
-        uint16_t qdcount = ntohs(*(uint16_t *)(buf + 4));
-        uint16_t ancount = ntohs(*(uint16_t *)(buf + 6));
+        uint16_t flags_raw, qdcount_raw, ancount_raw;
+        memcpy(&flags_raw, buf + 2, 2);
+        memcpy(&qdcount_raw, buf + 4, 2);
+        memcpy(&ancount_raw, buf + 6, 2);
+        uint16_t flags = ntohs(flags_raw);
+        uint16_t qdcount = ntohs(qdcount_raw);
+        uint16_t ancount = ntohs(ancount_raw);
 
         int is_query = (flags & 0x8000) == 0; /* QR=0 = query */
 
@@ -338,11 +346,18 @@ static DWORD WINAPI discovery_thread_proc(LPVOID param) {
                 if (new_pos == 0) break;
                 pos = new_pos;
                 if (pos + 10 > (size_t)rc) break;
-                uint16_t type = ntohs(*(uint16_t *)(buf + pos)); pos += 2;
-                uint16_t cls = ntohs(*(uint16_t *)(buf + pos)); pos += 2;
-                uint32_t ttl = ntohl(*(uint32_t *)(buf + pos)); pos += 4;
+                uint16_t type_raw, cls_raw, rdlen_raw;
+                uint32_t ttl_raw;
+                memcpy(&type_raw, buf + pos, 2); pos += 2;
+                memcpy(&cls_raw, buf + pos, 2); pos += 2;
+                memcpy(&ttl_raw, buf + pos, 4); pos += 4;
+                memcpy(&rdlen_raw, buf + pos, 2); pos += 2;
+                uint16_t type = ntohs(type_raw);
+                uint16_t cls = ntohs(cls_raw);
+                (void)cls;
+                uint32_t ttl = ntohl(ttl_raw);
                 (void)ttl;
-                uint16_t rdlen = ntohs(*(uint16_t *)(buf + pos)); pos += 2;
+                uint16_t rdlen = ntohs(rdlen_raw);
                 if (type == 12 && pos + rdlen <= (size_t)rc) { /* PTR */
                     char target[256] = {0};
                     mdns_decode_name(buf, pos, (size_t)rc, target, sizeof(target));
@@ -357,7 +372,6 @@ static DWORD WINAPI discovery_thread_proc(LPVOID param) {
 
     if (d->sock != INVALID_SOCKET) closesocket(d->sock);
     d->sock = INVALID_SOCKET;
-    WSACleanup();
     return 0;
 #endif
     return 0;
@@ -369,12 +383,10 @@ int discovery_announce(discovery_t *d) {
                d->instance_name, d->domain, d->rtp_port, d->control_port);
 
 #if defined(_WIN32)
-    /* Quick announce: send response to multicast */
-    WSADATA wsa;
-    WSAStartup(MAKEWORD(2, 2), &wsa);
+    /* Quick announce: send response to multicast (Winsock owned by net_init). */
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) {
-        WSACleanup();
+        log_printf(LOG_ERROR, "mDNS announce socket failed: %d", WSAGetLastError());
         return -1;
     }
 
@@ -392,7 +404,6 @@ int discovery_announce(discovery_t *d) {
     }
     free(sdp);
     closesocket(s);
-    WSACleanup();
 #endif
     return 0;
 }

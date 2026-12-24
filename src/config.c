@@ -161,6 +161,18 @@ config_t config_load(const char *path) {
         item = cJSON_GetObjectItem(asio, "driver_name"); if (item && item->valuestring) copy_string(c.asio.driver_name, sizeof(c.asio.driver_name), item->valuestring);
         item = cJSON_GetObjectItem(asio, "wasapi_device_id"); if (item && item->valuestring) copy_string(c.asio.wasapi_device_id, sizeof(c.asio.wasapi_device_id), item->valuestring);
         item = cJSON_GetObjectItem(asio, "buffer_size"); if (item && item->type == cJSON_Number) c.asio.buffer_size = (size_t)item->valuedouble;
+        item = cJSON_GetObjectItem(asio, "channel_map");
+        if (item && item->type == cJSON_Array) {
+            size_t cmap_count = 0;
+            cJSON *entry = item->child;
+            while (entry && cmap_count < 16u) {
+                if (entry->type == cJSON_Number)
+                    c.asio.channel_map[cmap_count] = (uint32_t)entry->valueint;
+                cmap_count++;
+                entry = entry->next;
+            }
+            c.asio.channel_map_count = cmap_count;
+        }
     }
 
     /* Logging */
@@ -230,6 +242,10 @@ int config_save(const config_t *cfg, const char *path) {
     cJSON_AddItemToObject(asio, "driver_name", cJSON_CreateString(cfg->asio.driver_name));
     cJSON_AddItemToObject(asio, "wasapi_device_id", cJSON_CreateString(cfg->asio.wasapi_device_id));
     cJSON_AddItemToObject(asio, "buffer_size", cJSON_CreateNumber((double)cfg->asio.buffer_size));
+    cJSON *cmap = cJSON_CreateArray();
+    for (size_t i = 0; i < cfg->asio.channel_map_count && i < 16u; i++)
+        cJSON_AddItemToArray(cmap, cJSON_CreateNumber((double)cfg->asio.channel_map[i]));
+    cJSON_AddItemToObject(asio, "channel_map", cmap);
 
     cJSON *logobj = cJSON_CreateObject();
     cJSON_AddItemToObject(root, "logging", logobj);
@@ -259,36 +275,36 @@ int config_save(const config_t *cfg, const char *path) {
 
 int config_validate(const config_t *cfg, char *err, size_t err_len) {
     if (!cfg) {
-        if (err) strncpy_s(err, err_len, "config is null", _TRUNCATE);
+        if (err && err_len > 0) strncpy_s(err, err_len, "config is null", _TRUNCATE);
         return -1;
     }
 
     if (cfg->audio.sample_rate != 48000) {
-        if (err) strncpy_s(err, err_len, "Only 48000 Hz sample rate supported", _TRUNCATE);
+        if (err && err_len > 0) strncpy_s(err, err_len, "Only 48000 Hz sample rate supported", _TRUNCATE);
         return -1;
     }
     if (cfg->audio.bit_depth != 24) {
-        if (err) strncpy_s(err, err_len, "Only 24-bit depth supported", _TRUNCATE);
+        if (err && err_len > 0) strncpy_s(err, err_len, "Only 24-bit depth supported", _TRUNCATE);
         return -1;
     }
     if (cfg->audio.channels < 1 || cfg->audio.channels > 8) {
-        if (err) strncpy_s(err, err_len, "Channels must be between 1 and 8", _TRUNCATE);
+        if (err && err_len > 0) strncpy_s(err, err_len, "Channels must be between 1 and 8", _TRUNCATE);
         return -1;
     }
     if (cfg->audio.samples_per_packet == 0) {
-        if (err) strncpy_s(err, err_len, "samples_per_packet must be > 0", _TRUNCATE);
+        if (err && err_len > 0) strncpy_s(err, err_len, "samples_per_packet must be > 0", _TRUNCATE);
         return -1;
     }
-    if (cfg->network.rtp_port == 0 || cfg->network.rtp_port > 65535) {
-        if (err) strncpy_s(err, err_len, "Invalid RTP port", _TRUNCATE);
+    if (cfg->network.rtp_port == 0) {
+        if (err && err_len > 0) strncpy_s(err, err_len, "Invalid RTP port", _TRUNCATE);
         return -1;
     }
-    if (cfg->network.rtcp_port == 0 || cfg->network.rtcp_port > 65535) {
-        if (err) strncpy_s(err, err_len, "Invalid RTCP port", _TRUNCATE);
+    if (cfg->network.rtcp_port == 0) {
+        if (err && err_len > 0) strncpy_s(err, err_len, "Invalid RTCP port", _TRUNCATE);
         return -1;
     }
     if (cfg->control.offset_ms < -1000 || cfg->control.offset_ms > 1000) {
-        if (err) strncpy_s(err, err_len, "offset_ms must be between -1000 and 1000", _TRUNCATE);
+        if (err && err_len > 0) strncpy_s(err, err_len, "offset_ms must be between -1000 and 1000", _TRUNCATE);
         return -1;
     }
     return 0;

@@ -1,7 +1,7 @@
 use crate::config::NetworkConfig;
 use crate::error::{Aes67Error, Result};
-use crate::rtp::{Aes67RtpPacket, RtpHeader, RtpSession, RTP_PAYLOAD_TYPE_L24_48K_STEREO};
-use crate::rtcp::{RtcpReceiverReport, RtcpSenderReport, ReceiverReportBlock, ntp_now, rtcp_interval};
+use crate::rtp::{Aes67RtpPacket, RtpHeader, RtpSession, RTP_PAYLOAD_TYPE_L24_48K_STEREO, MAX_RTP_PACKET_SIZE};
+use crate::rtcp::{RtcpSenderReport, ntp_now, rtcp_interval};
 use crate::ring_buffer::SharedAudioRingBuffer;
 use bytes::Bytes;
 use socket2::{Domain, Protocol, Socket, Type};
@@ -47,10 +47,9 @@ impl NetworkEngine {
         stats_tx: mpsc::Sender<NetworkStats>,
     ) -> Result<Self> {
         let ssrc = rand::random::<u32>() | 0x80000000; // Set MSB to indicate locally generated
-        let session = Arc::new(parking_lot::Mutex::new(RtpSession::new(
-            ssrc,
-            config.audio.samples_per_packet as u32,
-        )));
+        /* NetworkConfig carries no sample/packet timing; AES67 default is 48
+         * samples per packet (1 ms @ 48 kHz). */
+        let session = Arc::new(parking_lot::Mutex::new(RtpSession::new(ssrc, 48)));
 
         // Create RTP socket
         let rtp_socket = create_multicast_socket(
@@ -144,11 +143,15 @@ impl NetworkEngine {
             payload.extend_from_slice(&bytes[1..4]);
         }
 
+        let payload_len = payload.len();
         let packet = Aes67RtpPacket::new(header, payload.freeze());
         let data = packet.encode();
 
-        let sent = self.rtp_socket.send_to(&data, self.config.rtp_socket_addr()).await?;
-        session.octets_sent += sent as u64;
+        let _sent = self.rtp_socket.send_to(&data, self.config.rtp_socket_addr()).await?;
+        /* RFC 3550 §6.4.1: sender octet count = RTP data (payload) octets
+         * transmitted, excluding the 12-byte RTP header. `sent` includes the
+         * header, so track payload_len instead. */
+        session.octets_sent += payload_len as u64;
 
         Ok(sent)
     }
@@ -161,8 +164,8 @@ impl NetworkEngine {
             packets_received: session.packets_received,
             octets_sent: session.octets_sent,
             octets_received: session.octets_received,
-            overruns: 0, // Would need to get from audio buffer
-            underruns: 0,
+            overruns: self.audio_buffer.overruns(),
+            underruns: self.audio_buffer.underruns(),
             jitter_ms: session.jitter / 1000.0, // Convert to ms
             rtcp_interval_ms: 5000,
         }
@@ -198,9 +201,8 @@ async fn create_multicast_socket(
     let bind_addr: SocketAddr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
     socket.bind(&bind_addr.into())?;
 
-    // Join multicast group
-    let mreq = socket2::ipv4_multicast::MulticastRequest::new(multicast_group, interface_ip);
-    socket.join_multicast_v4(&mreq)?;
+    // Join multicast group on the given interface.
+    socket.join_multicast_v4(&multicast_group, &interface_ip)?;
 
     // Set multicast TTL
     socket.set_multicast_ttl_v4(ttl)?;
@@ -228,7 +230,6 @@ async fn rtp_receive_loop(
     running: Arc<AtomicBool>,
 ) {
     let mut buf = vec![0u8; MAX_RTP_PACKET_SIZE];
-    let sample_rate = config.audio.sample_rate;
 
     while running.load(Ordering::Acquire) {
         match socket.recv_from(&mut buf).await {
@@ -291,7 +292,7 @@ async fn rtcp_loop(
     while running.load(Ordering::Acquire) {
         let now = Instant::now();
         if now.duration_since(last_sent) >= interval {
-            let (sr, rr) = {
+            let (sr,) = {
                 let sess = session.lock();
                 let ntp_ts = ntp_now();
                 let rtcp_interval_ms = rtcp_interval(
@@ -312,35 +313,16 @@ async fn rtcp_loop(
                     sess.octets_sent as u32,
                 );
 
-                // Add report block for our own reception (if receiving)
-                if sess.packets_received > 0 {
-                    sr.add_report(ReceiverReportBlock {
-                        ssrc,
-                        fraction_lost: 0,
-                        cumulative_lost: 0,
-                        extended_high_seq: sess.max_sequence as u32 | (sess.cycles & 0xFFFF0000),
-                        jitter: sess.jitter as u32,
-                        lsr: 0,
-                        dlsr: 0,
-                    });
-                }
-
-                // Build receiver report for other sources
-                let mut rr = RtcpReceiverReport::new(ssrc);
-
-                (sr, rr)
+                // Note: we only report on ourselves. Remote sources are not
+                // tracked here, so no Receiver Report is emitted for them
+                // (avoids self-reporting our own SSRC as a remote source).
+                (sr,)
             };
 
             // Send SR
             let sr_data = sr.encode();
             if let Err(e) = rtcp_socket.send_to(&sr_data, config.rtcp_socket_addr()).await {
                 warn!("RTCP SR send error: {}", e);
-            }
-
-            // Send RR
-            let rr_data = rr.encode();
-            if let Err(e) = rtcp_socket.send_to(&rr_data, config.rtcp_socket_addr()).await {
-                warn!("RTCP RR send error: {}", e);
             }
 
             // Send SDES

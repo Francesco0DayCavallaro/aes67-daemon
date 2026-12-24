@@ -1,6 +1,7 @@
 #include "rtcp.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int g_tests_passed = 0;
@@ -29,18 +30,18 @@ static void test_sr_encode_decode(void) {
     size_t n = rtcp_sr_encode(sr, buf, sizeof(buf));
     ASSERT(n > 0, "encode produced bytes");
 
-    rtcp_sr_t sr2;
-    memset(&sr2, 0, sizeof(sr2));
-    ASSERT(rtcp_sr_decode(buf, n, &sr2) == 0, "decode ok");
-    ASSERT(sr2.ssr == 0x12345678, "ssrc");
-    ASSERT(sr2.ntp_timestamp == 0x123456789ABCDEF0ULL, "ntp");
-    ASSERT(sr2.rtp_timestamp == 0x1000, "rtp_ts");
-    ASSERT(sr2.sender_packet_count == 100, "packet count");
-    ASSERT(sr2.report_count == 1, "report count");
-    ASSERT(sr2.reports[0].ssrc == 0x87654321, "report ssrc");
+    rtcp_sr_t *sr2 = (rtcp_sr_t *)calloc(1, sizeof(rtcp_sr_t));
+    ASSERT(sr2 != 0, "sr2 alloc");
+    ASSERT(rtcp_sr_decode(buf, n, sr2) == 0, "decode ok");
+    ASSERT(sr2->ssrc == 0x12345678, "ssrc");
+    ASSERT(sr2->ntp_timestamp == 0x123456789ABCDEF0ULL, "ntp");
+    ASSERT(sr2->rtp_timestamp == 0x1000, "rtp_ts");
+    ASSERT(sr2->sender_packet_count == 100, "packet count");
+    ASSERT(sr2->report_count == 1, "report count");
+    ASSERT(sr2->reports[0].ssrc == 0x87654321, "report ssrc");
 
     rtcp_sr_free(sr);
-    rtcp_sr_free(&sr2);
+    rtcp_sr_free(sr2);
     PASS();
 }
 
@@ -62,15 +63,15 @@ static void test_rr_encode_decode(void) {
     size_t n = rtcp_rr_encode(rr, buf, sizeof(buf));
     ASSERT(n > 0, "encode produced bytes");
 
-    rtcp_rr_t rr2;
-    memset(&rr2, 0, sizeof(rr2));
-    ASSERT(rtcp_rr_decode(buf, n, &rr2) == 0, "decode ok");
-    ASSERT(rr2.ssr == 0x12345678, "ssrc");
-    ASSERT(rr2.report_count == 1, "report count");
-    ASSERT(rr2.reports[0].cumulative_lost == 5, "cumulative lost");
+    rtcp_rr_t *rr2 = (rtcp_rr_t *)calloc(1, sizeof(rtcp_rr_t));
+    ASSERT(rr2 != 0, "rr2 alloc");
+    ASSERT(rtcp_rr_decode(buf, n, rr2) == 0, "decode ok");
+    ASSERT(rr2->ssrc == 0x12345678, "ssrc");
+    ASSERT(rr2->report_count == 1, "report count");
+    ASSERT(rr2->reports[0].cumulative_lost == 5, "cumulative lost");
 
     rtcp_rr_free(rr);
-    rtcp_rr_free(&rr2);
+    rtcp_rr_free(rr2);
     PASS();
 }
 

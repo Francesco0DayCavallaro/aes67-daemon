@@ -1,0 +1,53 @@
+{
+  "network": {
+    "multicast_group": "239.69.1.1",
+    "rtp_port": 5004,
+    "rtcp_port": 5005,
+    "interface_ip": "0.0.0.0",
+    "ttl": 64,
+    "rx_buffer_size": 4194304,
+    "tx_buffer_size": 4194304,
+    "enable_rtcp": true
+  },
+  "audio": {
+    "sample_rate": 48000,
+    "bit_depth": 24,
+    "channels": 2,
+    "samples_per_packet": 48,
+    "ring_buffer_frames": 96000,
+    "target_latency_ms": 10
+  },
+  "ptp": {
+    "enabled": true,
+    "domain": 0,
+    "announce_interval": 1,
+    "sync_interval": 0,
+    "delay_req_interval": 0,
+    "priority1": 128,
+    "priority2": 128,
+    "interface_ip": "0.0.0.0",
+    "ptp_event_port": 319,
+    "ptp_general_port": 320
+  },
+  "asio": {
+    "use_asio": false,
+    "driver_name": "",
+    "wasapi_device_id": "",
+    "buffer_size": 256,
+    "channel_map": [
+      0,
+      1
+    ]
+  },
+  "logging": {
+    "level": "info",
+    "file_path": "",
+    "max_file_size_mb": 10,
+    "max_files": 5
+  },
+  "control": {
+    "device_name": "aes67-device",
+    "domain_name": "Default",
+    "offset_ms": -10
+  }
+}

@@ -4,21 +4,21 @@ Open-source daemon in C for Windows that transports audio over IP according to t
 
 ## Status
 
-MVP (Minimum Viable Product) — code written, awaiting compilation with a Windows toolchain (MSVC or MinGW-w64 + Windows SDK).
+**MVP complete** — code written, compiled with MinGW-w64 gcc, full unit test suite **44/44 passing**, end-to-end verified with two daemon instances exchanging AES67 audio over multicast with mDNS-SD peer discovery.
 
 ## Features
 
-- **AES67**: RTP payload L24/48kHz/2, multicast 239.69.x.x, RTP port 5004 and RTCP port 5005
+- **AES67**: RTP payload L24/48kHz/2, multicast 239.69.x.x, RTP port 5004, RTCP port 5005
 - **Dante-like control plane**: device name, domain, routing table (source → destination), subscription state
 - **Discovery**: mDNS-SD on 224.0.0.251:5353 with announce and browse, descriptive SDP
 - **Synchronization**: PTPv2 (IEEE 1588) ordinary clock slave mode, ports 319/320, multicast 224.0.0.107
 - **Negative latency**: `t_playback = packet_PTP_timestamp + offset_ms`, offset configurable even negative
 - **Audio**: WASAPI capture/playback in shared mode, 32-bit float format, conversion to/from interleaved i32
-- **Network**: Winsock2 UDP multicast, interface binding, configurable TTL, socket buffers
+- **Network**: Winsock2 UDP multicast, interface binding, configurable TTL, socket buffers, `SO_REUSEADDR`
 - **Remote control**: TCP channel on port 8700 with text commands (`ROUTE_ADD`, `ROUTE_REMOVE`, `SUBSCRIBE`, `UNSUBSCRIBE`, `LIST`, `QUIT`, `HELP`)
 - **Configuration**: JSON file with all sections (network, audio, PTP, ASIO/WASAPI, logging, control)
-- **Build**: CMake 3.20+, C11, vendored cJSON (single file, MIT)
-- **Tests**: unit test suite (config, ring buffer, RTP, RTCP, clock, control TCP, discovery)
+- **Build**: CMake 3.20+ (`CMakeLists.txt`) or direct gcc invocation (no cmake required), C11, vendored cJSON (single file, MIT)
+- **Tests**: unit test suite — config, ring buffer, RTP, RTCP, clock, control TCP, discovery — **44/44 passing**
 
 ## Architecture
 
@@ -39,25 +39,22 @@ aes67-daemon/
 │   ├── control.c/h     Dante-like control plane: naming, routing, subscription
 │   └── control_tcp.c/h TCP control channel (port 8700)
 ├── vendor/cjson/       Vendored JSON parser (single file, MIT)
-├── tests/              Unit tests
+├── tests/              Unit tests (7 executables, 44 tests total)
 ├── CMakeLists.txt      CMake build
 ├── aes67-daemon.example.json  Example configuration file
 ├── README.md
 ├── LICENSE
 ├── CONTRIBUTING.md
+├── CHANGELOG.md
 └── docs/
     ├── design-aes67-dante-like.md
-    └── superpowers/plans/
+    ├── build.md
+    └── api.md
 ```
 
-## Build requirements
+## Build
 
-- Windows 10/11 64-bit
-- MSVC 19.30+ (Visual Studio 2019/2022) or MinGW-w64
-- CMake 3.20+
-- Windows SDK (WASAPI, Winsock, PTP)
-
-Compilation:
+### With CMake (preferred)
 
 ```cmd
 cmake -S . -B build -A x64
@@ -66,11 +63,23 @@ cmake --build build --config Release
 
 Output: `build\Release\aes67-daemon.exe`
 
-Run tests:
+### With gcc directly (no cmake needed)
+
+From the project root, using MinGW-w64 gcc:
 
 ```cmd
-ctest --test-dir build --config Debug
+set CFLAGS=-Wall -Wextra -std=c11 -D_CRT_SECURE_NO_WARNINGS -Isrc -Ivendor/cjson
+
+gcc %CFLAGS% src/main.c src/config.c src/log.c src/ring_buffer.c src/audio.c src/rtp.c src/rtcp.c src/net.c src/ptp.c src/clock.c src/discovery.c src/control.c src/control_tcp.c vendor/cjson/cJSON.c -o build\aes67-daemon.exe -lws2_32 -liphlpapi -lole32 -luuid -lksuser -lpropsys
 ```
+
+### Run tests
+
+```cmd
+for %t in (test_clock test_ring_buffer test_rtp test_rtcp test_discovery test_config test_control_tcp) do @build\%t.exe
+```
+
+All 7 test executables pass (44 tests total).
 
 ## Configuration
 
@@ -184,23 +193,12 @@ LIST
 QUIT
 ```
 
-## Tests
-
-Unit tests are in `tests/` and cover:
-- `test_config` — configuration load/save/validation
-- `test_ring_buffer` — write/read, wraparound, overrun/underrun, try_write_exact
-- `test_rtp` — header/packet encode/decode, 24-bit conversion
-- `test_rtcp` — SR/RR/SDES encode/decode, NTP conversion
-- `test_clock` — negative latency scheduler, offset, is_due
-- `test_control_tcp` — TCP commands ROUTE_ADD/SUBSCRIBE/LIST/QUIT
-- `test_discovery` — SDP generate/parse, mDNS name encode/decode
-
 ## Known limitations (MVP)
 
-- WASAPI: basic shared mode implementation; specific device selection to be completed
-- PTPv2: basic slave-mode implementation; Sync/Follow-Up/Delay_Req/Delay_Resp handshake to be refined
-- ASIO: requires Steinberg ASIO SDK (downloadable separately)
-- Compilation: requires Windows toolchain (MSVC or MinGW-w64 + Windows SDK), not available in this development environment
+- WASAPI: basic shared mode implementation; specific device selection to be completed. WASAPI init may fail in VMs (`0x88890008`); daemon handles NULL audio gracefully.
+- PTPv2: basic slave-mode implementation; Sync/Follow-Up/Delay_Req/Delay_Resp handshake implemented, to be refined for production.
+- ASIO: requires Steinberg ASIO SDK (downloadable separately).
+- No web GUI (CLI + config file only).
 
 ## License
 

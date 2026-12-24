@@ -45,6 +45,9 @@ static inline uint8_t rtp_payload_type(const rtp_header_t *h) { return h->m_pt &
 size_t rtp_packet_encode(const rtp_packet_t *pkt, uint8_t *out, size_t out_len);
 int rtp_packet_decode(const uint8_t *in, size_t len, rtp_packet_t *pkt);
 
+/* Free payload allocated by rtp_packet_decode. */
+void rtp_packet_free(rtp_packet_t *pkt);
+
 /* Convert interleaved i32 samples to 24-bit big-endian payload (AES67 L24) */
 size_t rtp_payload_from_samples(const int32_t *samples, size_t frame_count,
                                 uint8_t *out, size_t out_len);

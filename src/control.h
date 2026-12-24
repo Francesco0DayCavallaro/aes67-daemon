@@ -56,6 +56,10 @@ const control_route_t *control_route_at(const control_t *c, size_t index);
 /* Get subscription count. */
 size_t control_subscription_count(const control_t *c);
 
+/* Get subscription by index (for iteration). Caller must hold the control
+ * lock while using the returned pointer. */
+const control_subscription_t *control_subscription_at(const control_t *c, size_t index);
+
 /* Print routing table to log. */
 void control_dump_routes(const control_t *c);
 

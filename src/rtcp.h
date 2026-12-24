@@ -84,6 +84,19 @@ size_t rtcp_sdes_encode(const rtcp_sdes_t *sdes, uint8_t *out, size_t out_len);
 int rtcp_sr_decode(const uint8_t *in, size_t len, rtcp_sr_t *sr);
 int rtcp_rr_decode(const uint8_t *in, size_t len, rtcp_rr_t *rr);
 
+/* RTCP BYE (RFC 3550 Section 6.6) */
+typedef struct {
+    rtcp_header_t header;
+    uint32_t *ssrcs;
+    size_t ssrc_count;
+    char *reason;
+} rtcp_bye_t;
+
+rtcp_bye_t *rtcp_bye_create(uint32_t ssrc, const char *reason);
+size_t rtcp_bye_encode(const rtcp_bye_t *bye, uint8_t *out, size_t out_len);
+int rtcp_bye_decode(const uint8_t *in, size_t len, rtcp_bye_t *bye);
+void rtcp_bye_free(rtcp_bye_t *bye);
+
 /* Free */
 void rtcp_sr_free(rtcp_sr_t *sr);
 void rtcp_rr_free(rtcp_rr_t *rr);

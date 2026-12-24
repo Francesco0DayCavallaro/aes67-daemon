@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -17,6 +18,7 @@
 #define CTRL_TCP_BUF_SIZE 1024
 
 static volatile int g_tcp_running = 0;
+static uint16_t g_tcp_port = CTRL_TCP_PORT;
 #if defined(_WIN32)
 static SOCKET g_listen_sock = INVALID_SOCKET;
 static HANDLE g_tcp_thread = 0;
@@ -32,6 +34,19 @@ static void tcp_send_line(SOCKET s, const char *line) {
     buf[len] = '\r';
     buf[len + 1] = '\n';
     send(s, buf, (int)(len + 2), 0);
+}
+
+/* Append a formatted string to out[*pos], never writing past out_len - 1.
+ * Returns 0 on success, non-zero if the output was truncated. */
+static int appendf(char *out, size_t *pos, size_t out_len, const char *fmt, ...) {
+    if (!out || !pos || out_len == 0 || *pos >= out_len) return -1;
+    va_list ap;
+    va_start(ap, fmt);
+    int written = vsnprintf(out + *pos, out_len - *pos, fmt, ap);
+    va_end(ap);
+    if (written < 0 || (size_t)written >= out_len - *pos) return -1;
+    *pos += (size_t)written;
+    return 0;
 }
 
 /* Handle a single command line against the control plane. Writes response into out. */
@@ -94,17 +109,25 @@ static void tcp_handle_command(control_t *c, const char *cmd, char *out, size_t 
         }
     } else if (strcmp(op, "LIST") == 0) {
         size_t pos = 0;
-        pos += snprintf(out + pos, out_len - pos, "OK routes=%zu subs=%zu",
-                        control_route_count(c), control_subscription_count(c));
+        if (appendf(out, &pos, out_len, "OK routes=%zu subs=%zu",
+                    control_route_count(c), control_subscription_count(c)) != 0)
+            return;
         for (size_t i = 0; i < control_route_count(c); i++) {
             const control_route_t *r = control_route_at(c, i);
             if (!r) break;
-            pos += snprintf(out + pos, out_len - pos, "; %s(%u)->%s(%u)",
-                            r->source_name, r->source_channels,
-                            r->dest_name, r->dest_channels);
+            if (appendf(out, &pos, out_len, "; %s(%u)->%s(%u)",
+                        r->source_name, r->source_channels,
+                        r->dest_name, r->dest_channels) != 0)
+                break;
         }
         for (size_t i = 0; i < control_subscription_count(c); i++) {
-            /* subscriptions aren't exposed via an index getter; skip in LIST detail */
+            const control_subscription_t *s = control_subscription_at(c, i);
+            if (!s) break;
+            if (appendf(out, &pos, out_len,
+                        "; SUB %s at %s:%u [%s]",
+                        s->source_name, s->multicast_group, s->rtp_port,
+                        s->subscribed ? "subscribed" : "unsubscribed") != 0)
+                break;
         }
     } else if (strcmp(op, "QUIT") == 0 || strcmp(op, "EXIT") == 0) {
         snprintf(out, out_len, "OK bye");
@@ -121,17 +144,9 @@ static void tcp_handle_command(control_t *c, const char *cmd, char *out, size_t 
 static DWORD WINAPI control_tcp_thread_proc(LPVOID param) {
     control_t *c = (control_t *)param;
 
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-        log_printf(LOG_ERROR, "control TCP: WSAStartup failed");
-        g_tcp_running = 0;
-        return 1;
-    }
-
     g_listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (g_listen_sock == INVALID_SOCKET) {
         log_printf(LOG_ERROR, "control TCP: socket failed: %d", WSAGetLastError());
-        WSACleanup();
         g_tcp_running = 0;
         return 1;
     }
@@ -142,14 +157,13 @@ static DWORD WINAPI control_tcp_thread_proc(LPVOID param) {
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(CTRL_TCP_PORT);
+    addr.sin_port = htons(g_tcp_port);
     addr.sin_addr.s_addr = INADDR_ANY;
 
     if (bind(g_listen_sock, (struct sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR) {
-        log_printf(LOG_ERROR, "control TCP: bind port %u failed: %d", CTRL_TCP_PORT, WSAGetLastError());
+        log_printf(LOG_ERROR, "control TCP: bind port %u failed: %d", g_tcp_port, WSAGetLastError());
         closesocket(g_listen_sock);
         g_listen_sock = INVALID_SOCKET;
-        WSACleanup();
         g_tcp_running = 0;
         return 1;
     }
@@ -158,12 +172,11 @@ static DWORD WINAPI control_tcp_thread_proc(LPVOID param) {
         log_printf(LOG_ERROR, "control TCP: listen failed: %d", WSAGetLastError());
         closesocket(g_listen_sock);
         g_listen_sock = INVALID_SOCKET;
-        WSACleanup();
         g_tcp_running = 0;
         return 1;
     }
 
-    log_printf(LOG_INFO, "Control TCP channel listening on port %u", CTRL_TCP_PORT);
+    log_printf(LOG_INFO, "Control TCP channel listening on port %u", g_tcp_port);
 
     /* Non-blocking accept so we can check g_tcp_running */
     u_long nonblock = 1;
@@ -237,15 +250,14 @@ static DWORD WINAPI control_tcp_thread_proc(LPVOID param) {
 
     if (g_listen_sock != INVALID_SOCKET) closesocket(g_listen_sock);
     g_listen_sock = INVALID_SOCKET;
-    WSACleanup();
     return 0;
 }
 #endif
 
 int control_tcp_start(control_t *c, uint16_t port) {
-    (void)port; /* fixed port for now; CTRL_TCP_PORT used */
     if (!c) return -1;
     if (g_tcp_running) return 0;
+    g_tcp_port = port;
 
 #if defined(_WIN32)
     g_tcp_running = 1;
@@ -256,18 +268,25 @@ int control_tcp_start(control_t *c, uint16_t port) {
         return -1;
     }
 #endif
-    log_printf(LOG_INFO, "Control TCP channel started (port %u)", CTRL_TCP_PORT);
+    log_printf(LOG_INFO, "Control TCP channel started (port %u)", g_tcp_port);
     return 0;
 }
 
 void control_tcp_stop(void) {
     g_tcp_running = 0;
 #if defined(_WIN32)
-    if (g_listen_sock != INVALID_SOCKET) closesocket(g_listen_sock);
     if (g_tcp_thread) {
-        WaitForSingleObject(g_tcp_thread, 5000);
+        /* Signal the stop flag, then wait for the thread to leave its
+         * non-blocking accept loop and close the listen socket itself. */
+        if (WaitForSingleObject(g_tcp_thread, 5000) == WAIT_TIMEOUT) {
+            log_printf(LOG_WARN, "control TCP: thread did not exit in time");
+        }
         CloseHandle(g_tcp_thread);
         g_tcp_thread = 0;
+    }
+    if (g_listen_sock != INVALID_SOCKET) {
+        closesocket(g_listen_sock);
+        g_listen_sock = INVALID_SOCKET;
     }
 #endif
 }

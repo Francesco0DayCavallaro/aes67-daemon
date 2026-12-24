@@ -42,6 +42,10 @@ void ptp_handle_event(ptp_clock_t *ptp, const uint8_t *data, size_t len);
 /* Send a Sync message (master mode). */
 int ptp_send_sync(ptp_clock_t *ptp, void *socket);
 
+/* Send a Follow-Up (master mode, after Sync). Sent on the general port (320). */
+int ptp_send_follow_up(ptp_clock_t *ptp, void *socket, uint16_t sequence_id,
+                       int64_t precise_origin_ns);
+
 /* Send a Delay_Req (slave mode). */
 int ptp_send_delay_req(ptp_clock_t *ptp, void *socket);
 

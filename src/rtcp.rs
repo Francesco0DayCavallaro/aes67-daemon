@@ -208,7 +208,7 @@ impl RtcpReceiverReport {
 
     pub fn add_report(&mut self, report: ReceiverReportBlock) {
         self.reports.push(report);
-        self.header.rc = self.reports.len() as u8;
+        self.header.v_p_rc = (2 << 6) | (self.reports.len() as u8 & 0x1F);
         self.header.length = 1 + (self.reports.len() as u16 * 6);
     }
 
@@ -280,6 +280,7 @@ impl RtcpReceiverReport {
 }
 
 /// SDES (Source Description) - RFC 3550 Section 6.5
+/// Encoding is implemented; decoding is not (add `RtcpSdes::decode` when needed).
 #[derive(Debug, Clone)]
 pub struct RtcpSdes {
     pub header: RtcpHeader,
@@ -318,9 +319,12 @@ impl RtcpSdes {
             ssrc,
             items: Vec::new(),
         };
+        // SDES item length is a single byte; clamp to 255 to avoid silent truncation.
+        let cname_bytes = cname.as_bytes();
+        let cname_len = cname_bytes.len().min(255);
         chunk.items.push(SdesItem {
             sdes_type: SdesType::CName,
-            data: Bytes::copy_from_slice(cname.as_bytes()),
+            data: Bytes::copy_from_slice(&cname_bytes[..cname_len]),
         });
         chunk.items.push(SdesItem {
             sdes_type: SdesType::Tool,
@@ -350,11 +354,13 @@ impl RtcpSdes {
         for chunk in &self.chunks {
             buf.put_u32(chunk.ssrc);
             for item in &chunk.items {
+                // SDES item data length is a single byte; clamp to 255.
+                let data_len = item.data.len().min(255);
                 buf.put_u8(item.sdes_type as u8);
-                buf.put_u8(item.data.len() as u8);
-                buf.extend_from_slice(&item.data);
+                buf.put_u8(data_len as u8);
+                buf.extend_from_slice(&item.data[..data_len]);
                 // Pad to 32-bit boundary
-                let pad = (4 - ((2 + item.data.len()) % 4)) % 4;
+                let pad = (4 - ((2 + data_len) % 4)) % 4;
                 buf.put_bytes(0, pad);
             }
         }
@@ -364,6 +370,7 @@ impl RtcpSdes {
 }
 
 /// BYE packet - RFC 3550 Section 6.6
+/// Encoding is implemented; decoding is not (add `RtcpBye::decode` when needed).
 #[derive(Debug, Clone)]
 pub struct RtcpBye {
     pub header: RtcpHeader,
@@ -373,12 +380,14 @@ pub struct RtcpBye {
 
 impl RtcpBye {
     pub fn new(ssrcs: Vec<u32>, reason: Option<String>) -> Self {
-        let reason_len = reason.as_ref().map(|r| r.len()).unwrap_or(0);
-        let len_words = 1 + ssrcs.len() + (reason_len + 3) / 4;
+        // RC field is 5 bits; cap SSRC count at 31.
+        let ssrc_count = ssrcs.len().min(31);
+        let reason_len = reason.as_ref().map(|r| r.len().min(255)).unwrap_or(0);
+        let len_words = 1 + ssrc_count + (reason_len + 3) / 4;
         Self {
-            header: RtcpHeader::new(RTCP_BYE, ssrcs.len() as u8, (len_words - 1) as u16),
-            ssrcs,
-            reason,
+            header: RtcpHeader::new(RTCP_BYE, ssrc_count as u8, (len_words - 1) as u16),
+            ssrcs: ssrcs.into_iter().take(ssrc_count).collect(),
+            reason: reason.map(|r| r[..r.len().min(255)].to_string()),
         }
     }
 
@@ -391,9 +400,11 @@ impl RtcpBye {
         }
 
         if let Some(reason) = &self.reason {
-            buf.put_u8(reason.len() as u8);
-            buf.extend_from_slice(reason.as_bytes());
-            let pad = (4 - ((1 + reason.len()) % 4)) % 4;
+            // Reason length is a single byte; clamped to 255 in RtcpBye::new.
+            let bytes = reason.as_bytes();
+            buf.put_u8(bytes.len() as u8);
+            buf.extend_from_slice(bytes);
+            let pad = (4 - ((1 + bytes.len()) % 4)) % 4;
             buf.put_bytes(0, pad);
         }
 
@@ -410,7 +421,15 @@ pub fn ntp_now() -> u64 {
 }
 
 pub fn ntp_to_duration(ntp: u64) -> Duration {
-    let secs = (ntp >> 32) as u64 - 0x83AA7E80;
+    if ntp == 0 {
+        return Duration::ZERO;
+    }
+    let secs_since_1900 = ntp >> 32;
+    // Guard against pre-1970 NTP timestamps (before the Unix epoch).
+    if secs_since_1900 < 0x83AA7E80 {
+        return Duration::ZERO;
+    }
+    let secs = secs_since_1900 - 0x83AA7E80;
     let frac = (ntp & 0xFFFFFFFF) as u64;
     let nanos = (frac * 1_000_000_000) / 0x100000000;
     Duration::new(secs, nanos as u32)
@@ -434,7 +453,7 @@ pub fn rtcp_interval(
     let sender_bw = rtcp_bw * sender_fraction;
     let receiver_bw = rtcp_bw * (1.0 - sender_fraction);
 
-    let avg_size = avg_rtcp_size / 8.0; // Convert to bits
+    let avg_size = avg_rtcp_size * 8.0; // Convert bytes to bits
 
     let t = if we_sent {
         if sender_bw > 0.0 {

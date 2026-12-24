@@ -10,6 +10,7 @@ pub struct Config {
     pub ptp: PtpConfig,
     pub asio: AsioConfig,
     pub logging: LoggingConfig,
+    pub control: ControlConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,6 +93,19 @@ pub struct LoggingConfig {
     pub max_files: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlConfig {
+    /// Dante-like device name used for discovery/mDNS (default: "aes67-device").
+    /// Mirrors config_control_t on the C side; schemas match field-for-field
+    /// (C stores/loads JSON, this Rust side uses TOML).
+    pub device_name: String,
+    /// Dante-like domain name (default: "Default")
+    pub domain_name: String,
+    /// Negative latency offset in ms applied to PTP timestamps at playback
+    /// (default: -5)
+    pub offset_ms: i32,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -100,6 +114,7 @@ impl Default for Config {
             ptp: PtpConfig::default(),
             asio: AsioConfig::default(),
             logging: LoggingConfig::default(),
+            control: ControlConfig::default(),
         }
     }
 }
@@ -168,6 +183,16 @@ impl Default for LoggingConfig {
             file_path: None,
             max_file_size_mb: 10,
             max_files: 5,
+        }
+    }
+}
+
+impl Default for ControlConfig {
+    fn default() -> Self {
+        Self {
+            device_name: "aes67-device".to_string(),
+            domain_name: "Default".to_string(),
+            offset_ms: -5,
         }
     }
 }

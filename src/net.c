@@ -16,6 +16,8 @@ struct net_socket_t {
     int socket;
 #endif
     int is_multicast;
+    /* Last SO_RCVTIMEO applied (ms), so we don't reset it on every recv. */
+    int rcv_timeout_ms;
 };
 
 int net_init(void) {
@@ -115,7 +117,11 @@ net_socket_t *net_udp_create(const char *interface_ip, uint16_t port,
 int net_send(net_socket_t *sock, const void *data, size_t len,
              const void *dest_addr, size_t dest_addr_len) {
 #if defined(_WIN32)
-    int sent = sendto(sock, (const char *)data, (int)len, 0,
+    if (!sock || !data || !dest_addr) {
+        log_printf(LOG_WARN, "net_send: NULL argument");
+        return -1;
+    }
+    int sent = sendto(sock->socket, (const char *)data, (int)len, 0,
                       (const struct sockaddr *)dest_addr, (int)dest_addr_len);
     if (sent == SOCKET_ERROR) {
         log_printf(LOG_WARN, "sendto() failed: %d", WSAGetLastError());
@@ -131,12 +137,20 @@ int net_send(net_socket_t *sock, const void *data, size_t len,
 int net_recv(net_socket_t *sock, void *buf, size_t len,
              void *src_addr, size_t *src_addr_len, int timeout_ms) {
 #if defined(_WIN32)
-    if (timeout_ms > 0) {
+    if (!sock || !buf) {
+        log_printf(LOG_WARN, "net_recv: NULL argument");
+        return -1;
+    }
+    /* Only reset SO_RCVTIMEO when the requested timeout actually changes;
+     * timeout_ms <= 0 means blocking (leave any prior setting untouched). */
+    if (timeout_ms > 0 && timeout_ms != sock->rcv_timeout_ms) {
         struct timeval tv;
         tv.tv_sec = timeout_ms / 1000;
         tv.tv_usec = (timeout_ms % 1000) * 1000;
-        setsockopt(sock->socket, SOL_SOCKET, SO_RCVTIMEO,
-                   (const char *)&tv, sizeof(tv));
+        if (setsockopt(sock->socket, SOL_SOCKET, SO_RCVTIMEO,
+                       (const char *)&tv, sizeof(tv)) == 0) {
+            sock->rcv_timeout_ms = timeout_ms;
+        }
     }
     int fromlen = (int)(src_addr_len ? *src_addr_len : 0);
     int rc = recvfrom(sock->socket, (char *)buf, (int)len, 0,
@@ -165,6 +179,10 @@ void net_close(net_socket_t *sock) {
 
 int net_addr_from_string(const char *ip_str, uint16_t port, void *addr, size_t *addr_len) {
 #if defined(_WIN32)
+    if (!ip_str || !addr || !addr_len) {
+        log_printf(LOG_WARN, "net_addr_from_string: NULL argument");
+        return -1;
+    }
     struct sockaddr_in *sin = (struct sockaddr_in *)addr;
     memset(sin, 0, sizeof(*sin));
     sin->sin_family = AF_INET;

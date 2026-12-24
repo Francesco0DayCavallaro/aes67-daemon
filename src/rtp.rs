@@ -1,5 +1,6 @@
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use crate::error::{Aes67Error, Result};
+use std::time::Instant;
 
 /// RTP Version (RFC 3550)
 pub const RTP_VERSION: u8 = 2;
@@ -130,15 +131,19 @@ impl Aes67RtpPacket {
         self.payload.chunks_exact(3).map(|chunk| {
             let mut bytes = [0u8; 4];
             bytes[1..4].copy_from_slice(chunk);
-            // Sign-extend from 24-bit to 32-bit
-            let val = i32::from_be_bytes(bytes);
-            val >> 8
+            // Sign-extend from 24-bit to 32-bit: place the 24-bit value in the
+            // high bytes of a u32, reinterpret as i32, then arithmetic-shift.
+            let val = u32::from_be_bytes([0, chunk[0], chunk[1], chunk[2]]) as i32;
+            (val << 8) >> 8
         })
     }
 
-    /// Get number of frames in this packet
-    pub fn frame_count(&self) -> usize {
-        self.payload.len() / 3 / 2 // 3 bytes per sample, 2 channels
+    /// Get number of frames in this packet (interleaved across `channels`)
+    pub fn frame_count(&self, channels: usize) -> usize {
+        if channels == 0 {
+            return 0;
+        }
+        self.payload.len() / 3 / channels
     }
 
     /// Encode packet to bytes
@@ -166,6 +171,8 @@ pub struct RtpSession {
     pub timestamp: u32,
     pub timestamp_increment: u32, // samples per packet
     pub last_rtcp_time: Option<std::time::Instant>,
+    /// Session start instant; transit times are measured relative to this.
+    pub session_start: Instant,
     pub packets_sent: u64,
     pub octets_sent: u64,
     pub packets_received: u64,
@@ -191,6 +198,7 @@ impl RtpSession {
             timestamp: rng.random(),
             timestamp_increment: samples_per_packet,
             last_rtcp_time: None,
+            session_start: Instant::now(),
             packets_sent: 0,
             octets_sent: 0,
             packets_received: 0,
@@ -222,7 +230,7 @@ impl RtpSession {
         header
     }
 
-    pub fn update_reception_stats(&mut self, seq: u16, arrival_time: std::time::Instant) {
+    pub fn update_reception_stats(&mut self, seq: u16, arrival_time: std::time::Instant, octets: u64) {
         // RFC 3550 Appendix A.1 - Sequence number validation
         if self.probation > 0 {
             if seq == self.max_sequence.wrapping_add(1) {
@@ -237,14 +245,23 @@ impl RtpSession {
             self.update_seq(seq);
         }
 
-        // Jitter calculation (RFC 3550 Section 6.4.1)
-        let transit = arrival_time.elapsed().as_micros() as i64;
+        // Jitter calculation (RFC 3550 Section 6.4.1). Transit is the absolute
+        // arrival time so that the delta between consecutive packets reflects
+        // real inter-arrival spacing.
+        let transit = arrival_time
+            .duration_since(self.session_start)
+            .as_micros() as i64;
         let d = transit - self.transit;
         self.transit = transit;
-        if d < 0 { d = -d; }
+        if d < 0 {
+            d = -d;
+        }
         self.jitter += (d as f64 - self.jitter) / 16.0;
 
         self.packets_received += 1;
+        self.octets_received += octets;
+        // received_prior and expected_prior are snapshotted by the RTCP module
+        // when an SR/RR is processed (RFC 3550 Appendix A.8).
     }
 
     fn init_seq(&mut self, seq: u16) {
@@ -269,8 +286,9 @@ impl RtpSession {
                 self.max_sequence = seq;
             }
         } else if udelta > (u16::MAX as u32 - 3000) {
-            // Sequence wrapped
-            self.cycles = self.cycles.wrapping_add(1) << 16;
+            // Sequence wrapped: count the 16-bit extension cycle. The full
+            // extended sequence number is (cycles << 16) | seq, computed where needed.
+            self.cycles = self.cycles.wrapping_add(1);
             self.max_sequence = seq;
         }
     }
